@@ -26,6 +26,8 @@ public sealed class TerminalSession : IDisposable
     private string _currentCommandLine = "powershell.exe";
     private string? _currentWorkingDirectory;
     private ProxyConfig _currentProxy = new();
+    private short _cols = 80;
+    private short _rows = 25;
 
     public event Action<string>? OutputReceived;
 
@@ -36,6 +38,8 @@ public sealed class TerminalSession : IDisposable
         _currentCommandLine = commandLine;
         _currentWorkingDirectory = workingDirectory;
         _currentProxy = proxy ?? new ProxyConfig();
+        _cols = Math.Max((short)2, cols);
+        _rows = Math.Max((short)1, rows);
 
         var sa = new NativeMethods.SECURITY_ATTRIBUTES
         {
@@ -50,7 +54,7 @@ public sealed class TerminalSession : IDisposable
         if (!NativeMethods.CreatePipe(out _hOutputReadPipe, out _hOutputWritePipe, ref sa, 0))
             throw new InvalidOperationException("Failed to create output pipe.");
 
-        var size = new NativeMethods.COORD(cols, rows);
+        var size = new NativeMethods.COORD(_cols, _rows);
         int hr = NativeMethods.CreatePseudoConsole(size, _hInputReadPipe, _hOutputWritePipe, 0, out _hPC);
         if (hr != 0)
             throw new InvalidOperationException($"Failed to create pseudo console. HRESULT: {hr}");
@@ -68,8 +72,8 @@ public sealed class TerminalSession : IDisposable
 
     public void Restart(ProxyConfig? newProxy = null, string? newWorkingDirectory = null)
     {
-        short cols = 80;
-        short rows = 25;
+        short cols = _cols;
+        short rows = _rows;
 
         DisposeProcessAndPipes();
 
@@ -89,6 +93,12 @@ public sealed class TerminalSession : IDisposable
 
     public void Resize(short cols, short rows)
     {
+        if (cols <= 0 || rows <= 0) return;
+        if (_cols == cols && _rows == rows && _hPC != IntPtr.Zero) return;
+
+        _cols = cols;
+        _rows = rows;
+
         if (_hPC == IntPtr.Zero || _disposed) return;
         var size = new NativeMethods.COORD(cols, rows);
         NativeMethods.ResizePseudoConsole(_hPC, size);

@@ -14,19 +14,30 @@
             overflow: hidden;
         }
         .terminals-root {
+            position: relative;
             height: 100%;
             width: 100%;
+            overflow: hidden;
         }
         .terminal-container {
+            position: absolute;
+            inset: 0;
             width: 100%;
             height: 100%;
-            display: none;
+            box-sizing: border-box;
+            visibility: hidden;
+            pointer-events: none;
+            z-index: 0;
         }
         .terminal-container.active {
-            display: block;
+            visibility: visible;
+            pointer-events: auto;
+            z-index: 1;
         }
         .terminal-container .xterm {
             height: 100%;
+            width: 100%;
+            box-sizing: border-box;
             padding: 4px 0 0 6px;
         }
         ::-webkit-scrollbar {
@@ -54,7 +65,86 @@
         const terminals = {};
         let activeTabId = null;
         let windowsBuildNumber = 0;
+        let lastViewportCols = 0;
+        let lastViewportRows = 0;
         let resizeDebounce = null;
+
+        function buildTerminalOptions(cols, rows) {
+            const termOptions = {
+                cursorBlink: true,
+                cursorStyle: 'bar',
+                cursorWidth: 2,
+                cursorInactiveStyle: 'bar',
+                convertEol: false,
+                fontFamily: '"Cascadia Code", "Cascadia Mono", "CaskaydiaCove Nerd Font", "Fira Code Nerd Font", "JetBrains Mono", Consolas, monospace',
+                fontSize: 14,
+                lineHeight: 1.0,
+                letterSpacing: 0,
+                scrollback: 2000,
+                theme: {
+                    background: '#1E1E1E',
+                    foreground: '#cccccc',
+                    cursor: '#ffffff',
+                    cursorAccent: '#1E1E1E',
+                    selectionBackground: 'rgba(255, 255, 255, 0.25)'
+                }
+            };
+
+            if (typeof cols === 'number' && cols > 0) {
+                termOptions.cols = cols;
+            }
+            if (typeof rows === 'number' && rows > 0) {
+                termOptions.rows = rows;
+            }
+            if (windowsBuildNumber > 0) {
+                termOptions.windowsPty = {
+                    backend: 'conpty',
+                    buildNumber: windowsBuildNumber
+                };
+            }
+
+            return termOptions;
+        }
+
+        window.measureInitialSize = function () {
+            const root = document.querySelector('.terminals-root');
+            if (!root || root.clientWidth <= 0 || root.clientHeight <= 0) {
+                return { cols: 80, rows: 25 };
+            }
+
+            const existing = Object.values(terminals);
+            if (existing.length > 0) {
+                const proposed = existing[0].fitAddon.proposeDimensions();
+                if (proposed && proposed.cols > 0 && proposed.rows > 0) {
+                    lastViewportCols = proposed.cols;
+                    lastViewportRows = proposed.rows;
+                    return { cols: proposed.cols, rows: proposed.rows };
+                }
+            }
+
+            const tempContainer = document.createElement('div');
+            tempContainer.className = 'terminal-container';
+            root.appendChild(tempContainer);
+
+            const tempTerm = new Terminal(buildTerminalOptions());
+            const tempFit = new FitAddon.FitAddon();
+            tempTerm.loadAddon(tempFit);
+            try {
+                tempTerm.open(tempContainer);
+                const proposed = tempFit.proposeDimensions();
+                if (proposed && proposed.cols > 0 && proposed.rows > 0) {
+                    lastViewportCols = proposed.cols;
+                    lastViewportRows = proposed.rows;
+                    return { cols: proposed.cols, rows: proposed.rows };
+                }
+            } catch (e) {
+            } finally {
+                try { tempTerm.dispose(); } catch (e) {}
+                tempContainer.remove();
+            }
+
+            return { cols: 80, rows: 25 };
+        };
 
         function parseOsc7Url(data) {
             try {
@@ -93,41 +183,17 @@
             }
         }
 
-        function createTerminal(tabId) {
+        function createTerminal(tabId, cols, rows) {
             if (terminals[tabId]) { return; }
             const container = document.createElement('div');
             container.id = `terminal-${tabId}`;
             container.className = 'terminal-container';
             document.querySelector('.terminals-root').appendChild(container);
-            
-            const termOptions = {
-                cursorBlink: true,
-                cursorStyle: 'bar',
-                cursorWidth: 2,
-                cursorInactiveStyle: 'bar',
-                convertEol: false,
-                fontFamily: '"Cascadia Code", "Cascadia Mono", "CaskaydiaCove Nerd Font", "Fira Code Nerd Font", "JetBrains Mono", Consolas, monospace',
-                fontSize: 14,
-                lineHeight: 1.0,
-                letterSpacing: 0,
-                scrollback: 2000,
-                theme: {
-                    background: '#1E1E1E',
-                    foreground: '#cccccc',
-                    cursor: '#ffffff',
-                    cursorAccent: '#1E1E1E',
-                    selectionBackground: 'rgba(255, 255, 255, 0.25)'
-                }
-            };
 
-            if (windowsBuildNumber > 0) {
-                termOptions.windowsPty = {
-                    backend: 'conpty',
-                    buildNumber: windowsBuildNumber
-                };
-            }
+            const initialCols = (typeof cols === 'number' && cols > 0) ? cols : (lastViewportCols > 0 ? lastViewportCols : 80);
+            const initialRows = (typeof rows === 'number' && rows > 0) ? rows : (lastViewportRows > 0 ? lastViewportRows : 25);
 
-            const term = new Terminal(termOptions);
+            const term = new Terminal(buildTerminalOptions(initialCols, initialRows));
 
             const fitAddon = new FitAddon.FitAddon();
             term.loadAddon(fitAddon);
@@ -222,8 +288,33 @@
                 }
             });
 
-            terminals[tabId] = { term, fitAddon, container, lastCols: 0, lastRows: 0 };
-            setActiveTerminal(tabId);
+            terminals[tabId] = { term, fitAddon, container, lastCols: initialCols, lastRows: initialRows };
+
+            const root = document.querySelector('.terminals-root');
+            if (root && root.clientWidth > 0 && root.clientHeight > 0) {
+                try {
+                    if (!fitAddon.proposeDimensions()) {
+                        term.resize(term.cols, term.rows);
+                    }
+                    fitAddon.fit();
+                    if (term.cols > 0 && term.rows > 0) {
+                        lastViewportCols = term.cols;
+                        lastViewportRows = term.rows;
+                        if (term.cols !== initialCols || term.rows !== initialRows) {
+                            terminals[tabId].lastCols = term.cols;
+                            terminals[tabId].lastRows = term.rows;
+                            if (window.chrome && window.chrome.webview) {
+                                window.chrome.webview.postMessage({
+                                    type: 'resize',
+                                    tabId: tabId,
+                                    cols: term.cols,
+                                    rows: term.rows
+                                });
+                            }
+                        }
+                    }
+                } catch (e) {}
+            }
         }
 
         function removeTerminal(tabId) {
@@ -231,6 +322,9 @@
             terminals[tabId].term.dispose();
             terminals[tabId].container.remove();
             delete terminals[tabId];
+            if (activeTabId === tabId) {
+                activeTabId = null;
+            }
         }
 
         function setActiveTerminal(tabId) {
@@ -240,12 +334,14 @@
             }
             activeTabId = tabId;
             terminals[tabId].container.classList.add('active');
-
+            terminals[tabId].term.refresh(0, terminals[tabId].term.rows - 1);
             terminals[tabId].term.focus();
 
             requestAnimationFrame(() => {
-                fitActiveTerminal(true);
-                terminals[tabId].term.focus();
+                fitAllTerminals(false);
+                if (activeTabId === tabId && terminals[tabId]) {
+                    terminals[tabId].term.focus();
+                }
             });
         }
 
@@ -255,40 +351,61 @@
             }
         }
 
-        function fitActiveTerminal(force = false) {
-            if (!activeTabId || !terminals[activeTabId]) return;
-            const current = terminals[activeTabId];
-            if (!current.container.offsetParent) return;
+        function fitAllTerminals(force = false) {
+            const root = document.querySelector('.terminals-root');
+            if (!root || root.clientWidth <= 0 || root.clientHeight <= 0) return;
 
-            try {
-                current.fitAddon.fit();
-                const cols = current.term.cols;
-                const rows = current.term.rows;
+            const entries = Object.entries(terminals);
+            if (entries.length === 0) return;
 
-                if (cols > 0 && rows > 0) {
-                    if (force || cols !== current.lastCols || rows !== current.lastRows) {
-                        current.lastCols = cols;
-                        current.lastRows = rows;
-                        if (window.chrome && window.chrome.webview) {
-                            window.chrome.webview.postMessage({
-                                type: 'resize',
-                                tabId: activeTabId,
-                                cols: cols,
-                                rows: rows
-                            });
+            let targetCols = 0;
+            let targetRows = 0;
+            let anyChanged = false;
+
+            for (const [, entry] of entries) {
+                try {
+                    if (!entry.fitAddon.proposeDimensions()) {
+                        entry.term.resize(entry.term.cols, entry.term.rows);
+                    }
+                    entry.fitAddon.fit();
+                    const cols = entry.term.cols;
+                    const rows = entry.term.rows;
+                    if (cols > 0 && rows > 0) {
+                        targetCols = cols;
+                        targetRows = rows;
+                        if (force || entry.lastCols !== cols || entry.lastRows !== rows) {
+                            entry.lastCols = cols;
+                            entry.lastRows = rows;
+                            anyChanged = true;
                         }
                     }
+                } catch (e) {}
+            }
+
+            if (targetCols > 0 && targetRows > 0 && (anyChanged || targetCols !== lastViewportCols || targetRows !== lastViewportRows)) {
+                lastViewportCols = targetCols;
+                lastViewportRows = targetRows;
+                if (window.chrome && window.chrome.webview) {
+                    window.chrome.webview.postMessage({
+                        type: 'resize_all',
+                        cols: targetCols,
+                        rows: targetRows
+                    });
                 }
-            } catch (e) {}
+            }
         }
 
         const resizeObserver = new ResizeObserver(() => {
             if (resizeDebounce) cancelAnimationFrame(resizeDebounce);
             resizeDebounce = requestAnimationFrame(() => {
-                fitActiveTerminal();
+                fitAllTerminals(false);
             });
         });
         resizeObserver.observe(document.querySelector('.terminals-root'));
+
+        if (document.fonts && document.fonts.ready) {
+            document.fonts.ready.then(() => fitAllTerminals(false));
+        }
 
         if (window.chrome && window.chrome.webview) {
             window.chrome.webview.addEventListener('message', event => {
@@ -302,7 +419,7 @@
                         }
                         break;
                     case 'create':
-                        createTerminal(message.tabId);
+                        createTerminal(message.tabId, message.cols, message.rows);
                         break;
                     case 'remove':
                         removeTerminal(message.tabId);
@@ -319,7 +436,7 @@
                         }
                         break;
                     case 'fit':
-                        fitActiveTerminal(true);
+                        fitAllTerminals(false);
                         break;
                 }
             });
