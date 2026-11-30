@@ -13,7 +13,7 @@
 
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="36"
-                      ResizeBorderThickness="6"
+                      ResizeBorderThickness="7"
                       CornerRadius="8"
                       GlassFrameThickness="0"
                       UseAeroCaptionButtons="False" />
@@ -225,6 +225,7 @@
 
         <wv2:WebView2 x:Name="webView" 
                       Grid.Row="1"
+                      Margin="6,0,6,6"
                       HorizontalAlignment="Stretch" 
                       VerticalAlignment="Stretch" />
 

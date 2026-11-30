@@ -1063,12 +1063,14 @@ public partial class MainWindow : Window
             rootWindowBorder.CornerRadius = new CornerRadius(0);
             rootWindowBorder.BorderThickness = new Thickness(0);
             rootWindowBorder.Margin = new Thickness(6);
+            if (webView != null) webView.Margin = new Thickness(0);
         }
         else
         {
             rootWindowBorder.CornerRadius = new CornerRadius(8);
             rootWindowBorder.BorderThickness = new Thickness(1);
             rootWindowBorder.Margin = new Thickness(0);
+            if (webView != null) webView.Margin = new Thickness(6, 0, 6, 6);
         }
     }
 }
