@@ -26,8 +26,10 @@ public sealed class TerminalSession : IDisposable
     private string _currentCommandLine = "powershell.exe";
     private string? _currentWorkingDirectory;
     private ProxyConfig _currentProxy = new();
+    private short _cols = 80;
+    private short _rows = 25;
 
-    public event Action<byte[]>? OutputReceived;
+    public event Action<string>? OutputReceived;
 
     public void Start(string commandLine = "powershell.exe", string? workingDirectory = null, ProxyConfig? proxy = null, short cols = 80, short rows = 25)
     {
@@ -36,6 +38,8 @@ public sealed class TerminalSession : IDisposable
         _currentCommandLine = commandLine;
         _currentWorkingDirectory = workingDirectory;
         _currentProxy = proxy ?? new ProxyConfig();
+        _cols = Math.Max((short)2, cols);
+        _rows = Math.Max((short)1, rows);
 
         var sa = new NativeMethods.SECURITY_ATTRIBUTES
         {
@@ -50,8 +54,8 @@ public sealed class TerminalSession : IDisposable
         if (!NativeMethods.CreatePipe(out _hOutputReadPipe, out _hOutputWritePipe, ref sa, 0))
             throw new InvalidOperationException("Failed to create output pipe.");
 
-        var size = new NativeMethods.COORD(cols, rows);
-        int hr = NativeMethods.CreatePseudoConsole(size, _hInputReadPipe, _hOutputWritePipe, NativeMethods.PSEUDOCONSOLE_PASSTHROUGH, out _hPC);
+        var size = new NativeMethods.COORD(_cols, _rows);
+        int hr = NativeMethods.CreatePseudoConsole(size, _hInputReadPipe, _hOutputWritePipe, 0, out _hPC);
         if (hr != 0)
             throw new InvalidOperationException($"Failed to create pseudo console. HRESULT: {hr}");
 
@@ -68,8 +72,8 @@ public sealed class TerminalSession : IDisposable
 
     public void Restart(ProxyConfig? newProxy = null, string? newWorkingDirectory = null)
     {
-        short cols = 80;
-        short rows = 25;
+        short cols = _cols;
+        short rows = _rows;
 
         DisposeProcessAndPipes();
 
@@ -89,6 +93,12 @@ public sealed class TerminalSession : IDisposable
 
     public void Resize(short cols, short rows)
     {
+        if (cols <= 0 || rows <= 0) return;
+        if (_cols == cols && _rows == rows && _hPC != IntPtr.Zero) return;
+
+        _cols = cols;
+        _rows = rows;
+
         if (_hPC == IntPtr.Zero || _disposed) return;
         var size = new NativeMethods.COORD(cols, rows);
         NativeMethods.ResizePseudoConsole(_hPC, size);
@@ -180,6 +190,16 @@ public sealed class TerminalSession : IDisposable
             }
         }
 
+        if (!envVars.TryGetValue("TERM", out var termVal) || string.IsNullOrWhiteSpace(termVal))
+        {
+            envVars["TERM"] = "xterm-256color";
+        }
+        if (!envVars.TryGetValue("COLORTERM", out var colorTermVal) || string.IsNullOrWhiteSpace(colorTermVal))
+        {
+            envVars["COLORTERM"] = "truecolor";
+        }
+        envVars["TERM_PROGRAM"] = "TerminalStudio";
+
         envVars["PROMPT"] = "$E]9;9;\"$P\"$E\\$P$G";
         envVars["PROMPT_COMMAND"] = "printf \"\\033]9;9;\\\"%s\\\"\\033\\\\\" \"$PWD\"";
 
@@ -187,6 +207,10 @@ public sealed class TerminalSession : IDisposable
         if (!existingWslEnv.Contains("PROMPT_COMMAND"))
         {
             envVars["WSLENV"] = string.IsNullOrEmpty(existingWslEnv) ? "PROMPT_COMMAND/u" : existingWslEnv + ":PROMPT_COMMAND/u";
+        }
+        if (!envVars["WSLENV"].Contains("COLORTERM", StringComparison.OrdinalIgnoreCase))
+        {
+            envVars["WSLENV"] = string.IsNullOrEmpty(envVars["WSLENV"]) ? "COLORTERM/u" : envVars["WSLENV"] + ":COLORTERM/u";
         }
 
         if (proxy.Mode != ProxyMode.Direct && !string.IsNullOrWhiteSpace(proxy.Address))
@@ -244,7 +268,9 @@ public sealed class TerminalSession : IDisposable
 
     private void ReadOutputAsync(CancellationToken cancellationToken)
     {
+        Decoder utf8Decoder = Encoding.UTF8.GetDecoder();
         byte[] buffer = new byte[8192];
+        char[] charBuffer = new char[Encoding.UTF8.GetMaxCharCount(buffer.Length) + 4];
         while (!cancellationToken.IsCancellationRequested && _hOutputReadPipe != IntPtr.Zero)
         {
             if (NativeMethods.PeekNamedPipe(_hOutputReadPipe, null, 0, out _, out uint bytesAvailable, out _) && bytesAvailable > 0)
@@ -252,9 +278,19 @@ public sealed class TerminalSession : IDisposable
                 uint bytesToRead = Math.Min(bytesAvailable, (uint)buffer.Length);
                 if (NativeMethods.ReadFile(_hOutputReadPipe, buffer, bytesToRead, out uint bytesRead, IntPtr.Zero) && bytesRead > 0)
                 {
-                    byte[] outputData = new byte[bytesRead];
-                    Array.Copy(buffer, outputData, bytesRead);
-                    OutputReceived?.Invoke(outputData);
+                    int charCount = utf8Decoder.GetCharCount(buffer, 0, (int)bytesRead, flush: false);
+                    if (charCount > 0)
+                    {
+                        if (charBuffer.Length < charCount)
+                        {
+                            charBuffer = new char[charCount];
+                        }
+                        int charsDecoded = utf8Decoder.GetChars(buffer, 0, (int)bytesRead, charBuffer, 0, flush: false);
+                        if (charsDecoded > 0)
+                        {
+                            OutputReceived?.Invoke(new string(charBuffer, 0, charsDecoded));
+                        }
+                    }
                     continue;
                 }
             }

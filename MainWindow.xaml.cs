@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
-using System.Text;
+using System.Reflection;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
@@ -26,6 +26,8 @@ public partial class MainWindow : Window
     private List<ShellProfile> _customProfiles = new();
     private string? _defaultProfileId;
     private string? _activeTabId;
+    private short _lastCols = 80;
+    private short _lastRows = 25;
     private TabItemModel? _editingTab;
     private bool _isDraggingTab;
     private TabItemModel? _draggedTab;
@@ -50,12 +52,15 @@ public partial class MainWindow : Window
         {
             Dispatcher.BeginInvoke(new Action(() => webView?.Focus()), System.Windows.Threading.DispatcherPriority.Input);
         };
-        SizeChanged += (s, e) => SendFitMessage();
+        SizeChanged += (s, e) =>
+        {
+            if (WindowState != WindowState.Minimized) ScheduleFitMessage();
+        };
         StateChanged += (s, e) =>
         {
             UpdateWindowBorder();
             UpdateMaximizeButtonIcon();
-            SendFitMessage();
+            if (WindowState != WindowState.Minimized) ScheduleFitMessage();
         };
         Closing += MainWindow_Closing;
         PreviewKeyDown += MainWindow_PreviewKeyDown;
@@ -121,6 +126,22 @@ public partial class MainWindow : Window
                     return;
                 }
 
+                if (type.Equals("resize_all", StringComparison.OrdinalIgnoreCase))
+                {
+                    short cols = root.GetProperty("cols").GetInt16();
+                    short rows = root.GetProperty("rows").GetInt16();
+                    if (cols > 0 && rows > 0)
+                    {
+                        _lastCols = cols;
+                        _lastRows = rows;
+                        foreach (var session in _sessions.Values)
+                        {
+                            session.Resize(cols, rows);
+                        }
+                    }
+                    return;
+                }
+
                 if (!root.TryGetProperty("tabId", out var tabIdElem)) return;
                 string tabId = tabIdElem.GetString() ?? "";
 
@@ -155,6 +176,11 @@ public partial class MainWindow : Window
                 {
                     short cols = (short)root.GetProperty("cols").GetInt16();
                     short rows = (short)root.GetProperty("rows").GetInt16();
+                    if (cols > 0 && rows > 0)
+                    {
+                        _lastCols = cols;
+                        _lastRows = rows;
+                    }
                     if (_sessions.TryGetValue(tabId, out var session))
                     {
                         session.Resize(cols, rows);
@@ -179,6 +205,15 @@ public partial class MainWindow : Window
 
         webView.CoreWebView2.NavigationCompleted += async (s, args) =>
         {
+            string initMsg = JsonSerializer.Serialize(new
+            {
+                type = "init",
+                windowsBuildNumber = Environment.OSVersion.Version.Build
+            });
+            webView.CoreWebView2.PostWebMessageAsJson(initMsg);
+
+            await MeasureTerminalSizeAsync();
+
             var config = _configService.LoadConfig();
             _customProfiles = config.CustomProfiles ?? new List<ShellProfile>();
             _defaultProfileId = config.DefaultProfileId;
@@ -208,29 +243,59 @@ public partial class MainWindow : Window
             {
                 foreach (var tab in config.Tabs)
                 {
-                    CreateTab(tab);
+                    CreateTab(tab, activate: false, saveConfig: false);
                 }
 
-                if (!string.IsNullOrEmpty(config.ActiveTabId) && _sessions.ContainsKey(config.ActiveTabId))
-                {
-                    ActivateTab(config.ActiveTabId);
-                }
+                string targetActiveId = (!string.IsNullOrEmpty(config.ActiveTabId) && _sessions.ContainsKey(config.ActiveTabId))
+                    ? config.ActiveTabId
+                    : config.Tabs[^1].Id;
+                ActivateTab(targetActiveId);
             }
         };
     }
 
-    private void CreateTab(TerminalConfig config)
+    private async Task<(short cols, short rows)> MeasureTerminalSizeAsync()
+    {
+        try
+        {
+            if (webView?.CoreWebView2 != null)
+            {
+                string json = await webView.CoreWebView2.ExecuteScriptAsync("window.measureInitialSize()");
+                if (!string.IsNullOrWhiteSpace(json) && json != "null")
+                {
+                    using var doc = JsonDocument.Parse(json);
+                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                        doc.RootElement.TryGetProperty("cols", out var colsProp) &&
+                        doc.RootElement.TryGetProperty("rows", out var rowsProp))
+                    {
+                        short cols = (short)Math.Clamp(colsProp.GetInt32(), 2, short.MaxValue);
+                        short rows = (short)Math.Clamp(rowsProp.GetInt32(), 1, short.MaxValue);
+                        _lastCols = cols;
+                        _lastRows = rows;
+                        return (cols, rows);
+                    }
+                }
+            }
+        }
+        catch { }
+
+        return (_lastCols, _lastRows);
+    }
+
+    private void CreateTab(TerminalConfig config, bool activate = true, bool saveConfig = true)
     {
         string tabId = config.Id;
-        string createMsg = JsonSerializer.Serialize(new { type = "create", tabId });
+        short cols = _lastCols;
+        short rows = _lastRows;
+        string createMsg = JsonSerializer.Serialize(new { type = "create", tabId, cols, rows });
         webView.CoreWebView2.PostWebMessageAsJson(createMsg);
 
         var session = new TerminalSession();
-        session.OutputReceived += data =>
+        session.OutputReceived += text =>
         {
-            string text = Encoding.UTF8.GetString(data);
-            Dispatcher.Invoke(() =>
+            Dispatcher.BeginInvoke(() =>
             {
+                if (webView?.CoreWebView2 == null || !_sessions.ContainsKey(tabId)) return;
                 string outputMsg = JsonSerializer.Serialize(new { type = "output", tabId, data = text });
                 webView.CoreWebView2.PostWebMessageAsJson(outputMsg);
             });
@@ -243,9 +308,20 @@ public partial class MainWindow : Window
         };
         _tabItems.Add(tabModel);
 
-        session.Start(config.CommandLine, config.WorkingDirectory, config.Proxy);
-        ActivateTab(tabId);
-        SaveSessionConfig();
+        session.Start(config.CommandLine, config.WorkingDirectory, config.Proxy, cols, rows);
+        if (activate)
+        {
+            ActivateTab(tabId);
+        }
+        else if (saveConfig)
+        {
+            SaveSessionConfig();
+        }
+    }
+
+    private void ScheduleFitMessage()
+    {
+        Dispatcher.BeginInvoke(new Action(SendFitMessage), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
     private void SendFitMessage()
@@ -476,6 +552,21 @@ public partial class MainWindow : Window
         }
     }
 
+    private static string GetAppVersionText()
+    {
+        var assembly = Assembly.GetExecutingAssembly();
+        var infoVersion = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(infoVersion))
+        {
+            int plusIndex = infoVersion.IndexOf('+');
+            if (plusIndex >= 0) infoVersion = infoVersion.Substring(0, plusIndex);
+            return infoVersion.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? infoVersion : $"v{infoVersion}";
+        }
+
+        var version = assembly.GetName().Version;
+        return version != null ? $"v{version.Major}.{version.Minor}.{version.Build}" : "v1.0.0";
+    }
+
     private async void btnTabDropdown_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button) return;
@@ -498,6 +589,11 @@ public partial class MainWindow : Window
             menu.Items.Add(item);
         }
 
+        if (discovered.Count > 0)
+        {
+            menu.Items.Add(new Separator());
+        }
+
         var addNewItem = new MenuItem
         {
             Header = "+ Add new..."
@@ -517,6 +613,17 @@ public partial class MainWindow : Window
             }
         };
         menu.Items.Add(addNewItem);
+
+        menu.Items.Add(new Separator());
+
+        var versionItem = new MenuItem
+        {
+            Header = $"TerminalStudio {GetAppVersionText()}",
+            IsEnabled = false,
+            FontSize = 11,
+            Padding = new Thickness(10, 4, 10, 4)
+        };
+        menu.Items.Add(versionItem);
 
         menu.IsOpen = true;
     }
@@ -714,6 +821,7 @@ public partial class MainWindow : Window
                 if (_sessions.TryGetValue(_editingTab.Id, out var session))
                 {
                     session.Restart(_editingTab.Config.Proxy, _editingTab.WorkingDirectory);
+                    ScheduleFitMessage();
                 }
             }
         }
@@ -877,15 +985,42 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowAndActivateWindow()
+    public void ShowAndActivateWindow()
     {
-        Show();
+        if (!IsVisible)
+        {
+            Show();
+        }
+
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
         if (WindowState == WindowState.Minimized)
         {
-            WindowState = WindowState.Normal;
+            if (hwnd != IntPtr.Zero)
+            {
+                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
+            }
+            if (WindowState == WindowState.Minimized)
+            {
+                WindowState = WindowState.Normal;
+            }
         }
+        else if (hwnd != IntPtr.Zero)
+        {
+            NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOW);
+        }
+
+        if (hwnd != IntPtr.Zero)
+        {
+            NativeMethods.SetForegroundWindow(hwnd);
+        }
+
+        bool wasTopmost = Topmost;
+        Topmost = true;
         Activate();
+        Topmost = wasTopmost;
         Focus();
+        ScheduleFitMessage();
+        Dispatcher.BeginInvoke(new Action(() => webView?.Focus()), System.Windows.Threading.DispatcherPriority.Input);
     }
 
     private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
@@ -928,12 +1063,14 @@ public partial class MainWindow : Window
             rootWindowBorder.CornerRadius = new CornerRadius(0);
             rootWindowBorder.BorderThickness = new Thickness(0);
             rootWindowBorder.Margin = new Thickness(6);
+            if (webView != null) webView.Margin = new Thickness(0);
         }
         else
         {
             rootWindowBorder.CornerRadius = new CornerRadius(8);
             rootWindowBorder.BorderThickness = new Thickness(1);
             rootWindowBorder.Margin = new Thickness(0);
+            if (webView != null) webView.Margin = new Thickness(6, 0, 6, 6);
         }
     }
 }
