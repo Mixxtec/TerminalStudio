@@ -53,6 +53,7 @@
     <script>
         const terminals = {};
         let activeTabId = null;
+        let windowsBuildNumber = 0;
         let resizeDebounce = null;
 
         function parseOsc7Url(data) {
@@ -99,15 +100,15 @@
             container.className = 'terminal-container';
             document.querySelector('.terminals-root').appendChild(container);
             
-            const term = new Terminal({
+            const termOptions = {
                 cursorBlink: true,
                 cursorStyle: 'bar',
                 cursorWidth: 2,
                 cursorInactiveStyle: 'bar',
-                convertEol: true,
+                convertEol: false,
                 fontFamily: '"Cascadia Code", "Cascadia Mono", "CaskaydiaCove Nerd Font", "Fira Code Nerd Font", "JetBrains Mono", Consolas, monospace',
                 fontSize: 14,
-                lineHeight: 1.2,
+                lineHeight: 1.0,
                 letterSpacing: 0,
                 scrollback: 2000,
                 theme: {
@@ -117,7 +118,16 @@
                     cursorAccent: '#1E1E1E',
                     selectionBackground: 'rgba(255, 255, 255, 0.25)'
                 }
-            });
+            };
+
+            if (windowsBuildNumber > 0) {
+                termOptions.windowsPty = {
+                    backend: 'conpty',
+                    buildNumber: windowsBuildNumber
+                };
+            }
+
+            const term = new Terminal(termOptions);
 
             const fitAddon = new FitAddon.FitAddon();
             term.loadAddon(fitAddon);
@@ -286,6 +296,11 @@
                 if (!message) return;
 
                 switch (message.type) {
+                    case 'init':
+                        if (typeof message.windowsBuildNumber === 'number' && message.windowsBuildNumber > 0) {
+                            windowsBuildNumber = message.windowsBuildNumber;
+                        }
+                        break;
                     case 'create':
                         createTerminal(message.tabId);
                         break;

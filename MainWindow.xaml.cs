@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
-using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
@@ -179,6 +178,13 @@ public partial class MainWindow : Window
 
         webView.CoreWebView2.NavigationCompleted += async (s, args) =>
         {
+            string initMsg = JsonSerializer.Serialize(new
+            {
+                type = "init",
+                windowsBuildNumber = Environment.OSVersion.Version.Build
+            });
+            webView.CoreWebView2.PostWebMessageAsJson(initMsg);
+
             var config = _configService.LoadConfig();
             _customProfiles = config.CustomProfiles ?? new List<ShellProfile>();
             _defaultProfileId = config.DefaultProfileId;
@@ -226,11 +232,11 @@ public partial class MainWindow : Window
         webView.CoreWebView2.PostWebMessageAsJson(createMsg);
 
         var session = new TerminalSession();
-        session.OutputReceived += data =>
+        session.OutputReceived += text =>
         {
-            string text = Encoding.UTF8.GetString(data);
-            Dispatcher.Invoke(() =>
+            Dispatcher.BeginInvoke(() =>
             {
+                if (webView?.CoreWebView2 == null || !_sessions.ContainsKey(tabId)) return;
                 string outputMsg = JsonSerializer.Serialize(new { type = "output", tabId, data = text });
                 webView.CoreWebView2.PostWebMessageAsJson(outputMsg);
             });

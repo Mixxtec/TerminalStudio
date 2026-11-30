@@ -7,7 +7,6 @@ internal static class NativeMethods
     public const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
     public const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
     public const uint PSEUDOCONSOLE_INHERIT_CURSOR = 0x00000001;
-    public const uint PSEUDOCONSOLE_PASSTHROUGH = 0x00000002;
 
     public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     public const int DWMWCP_ROUND = 2;
