@@ -953,16 +953,42 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowAndActivateWindow()
+    public void ShowAndActivateWindow()
     {
-        Show();
+        if (!IsVisible)
+        {
+            Show();
+        }
+
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
         if (WindowState == WindowState.Minimized)
         {
-            WindowState = WindowState.Normal;
+            if (hwnd != IntPtr.Zero)
+            {
+                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_RESTORE);
+            }
+            if (WindowState == WindowState.Minimized)
+            {
+                WindowState = WindowState.Normal;
+            }
         }
+        else if (hwnd != IntPtr.Zero)
+        {
+            NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOW);
+        }
+
+        if (hwnd != IntPtr.Zero)
+        {
+            NativeMethods.SetForegroundWindow(hwnd);
+        }
+
+        bool wasTopmost = Topmost;
+        Topmost = true;
         Activate();
+        Topmost = wasTopmost;
         Focus();
         ScheduleFitMessage();
+        Dispatcher.BeginInvoke(new Action(() => webView?.Focus()), System.Windows.Threading.DispatcherPriority.Input);
     }
 
     private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
