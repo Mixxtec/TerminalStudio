@@ -194,7 +194,7 @@
                                 Style="{StaticResource SplitRightButtonStyle}"
                                 Width="18" 
                                 Height="28" 
-                                ToolTip="Select Profile"
+                                ToolTip="Menu"
                                 Click="btnTabDropdown_Click"
                                 WindowChrome.IsHitTestVisibleInChrome="True">
                             <Path Data="{StaticResource IconChevronDown}" 

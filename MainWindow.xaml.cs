@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
@@ -551,6 +552,21 @@ public partial class MainWindow : Window
         }
     }
 
+    private static string GetAppVersionText()
+    {
+        var assembly = Assembly.GetExecutingAssembly();
+        var infoVersion = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(infoVersion))
+        {
+            int plusIndex = infoVersion.IndexOf('+');
+            if (plusIndex >= 0) infoVersion = infoVersion.Substring(0, plusIndex);
+            return infoVersion.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? infoVersion : $"v{infoVersion}";
+        }
+
+        var version = assembly.GetName().Version;
+        return version != null ? $"v{version.Major}.{version.Minor}.{version.Build}" : "v1.0.0";
+    }
+
     private async void btnTabDropdown_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button button) return;
@@ -573,6 +589,11 @@ public partial class MainWindow : Window
             menu.Items.Add(item);
         }
 
+        if (discovered.Count > 0)
+        {
+            menu.Items.Add(new Separator());
+        }
+
         var addNewItem = new MenuItem
         {
             Header = "+ Add new..."
@@ -592,6 +613,17 @@ public partial class MainWindow : Window
             }
         };
         menu.Items.Add(addNewItem);
+
+        menu.Items.Add(new Separator());
+
+        var versionItem = new MenuItem
+        {
+            Header = $"TerminalStudio {GetAppVersionText()}",
+            IsEnabled = false,
+            FontSize = 11,
+            Padding = new Thickness(10, 4, 10, 4)
+        };
+        menu.Items.Add(versionItem);
 
         menu.IsOpen = true;
     }
